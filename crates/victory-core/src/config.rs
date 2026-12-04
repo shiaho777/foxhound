@@ -87,10 +87,10 @@ impl Config {
         };
         let cache_dir = env_path("VICTORY_CACHE_DIR")
             .or(file.cache_dir)
-            .map_or_else(|| default_dir("cache"), Ok)?;
+            .map_or_else(|| default_dir("cache", &env_path), Ok)?;
         let data_dir = env_path("VICTORY_DATA_DIR")
             .or(file.data_dir)
-            .map_or_else(|| default_dir("data"), Ok)?;
+            .map_or_else(|| default_dir("data", &env_path), Ok)?;
         Ok(Config {
             game_dir: env_path("VICTORY_GAME_DIR").or(file.game_dir),
             cache_dir,
@@ -135,11 +135,10 @@ fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
 }
 
 /// `%LOCALAPPDATA%/victory/<name>` (elsewhere the XDG or home cache).
-fn default_dir(name: &str) -> Result<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+fn default_dir(name: &str, env_path: &impl Fn(&str) -> Option<PathBuf>) -> Result<PathBuf> {
+    let base = env_path("LOCALAPPDATA")
+        .or_else(|| env_path("XDG_CACHE_HOME"))
+        .or_else(|| env_path("HOME").map(|h| h.join(".cache")))
         .context("cannot determine a user directory; set VICTORY_CACHE_DIR and VICTORY_DATA_DIR")?;
     Ok(base.join("victory").join(name))
 }
@@ -149,6 +148,13 @@ mod tests {
     use super::*;
     use std::ffi::OsString;
 
+    fn resolve(file: FilePaths, env: impl Fn(&str) -> Option<OsString>) -> Config {
+        Config::resolve(file, None, |k| {
+            env(k).or_else(|| (k == "HOME").then(|| std::env::temp_dir().into_os_string()))
+        })
+        .unwrap()
+    }
+
     #[test]
     fn environment_overrides_file() {
         let file = FilePaths {
@@ -157,7 +163,7 @@ mod tests {
             ..Default::default()
         };
         let env = |k: &str| (k == "VICTORY_GAME_DIR").then(|| OsString::from("from-env"));
-        let cfg = Config::resolve(file, None, env).unwrap();
+        let cfg = resolve(file, env);
         assert_eq!(cfg.game_dir.unwrap(), PathBuf::from("from-env"));
         assert_eq!(cfg.cache_dir, PathBuf::from("cache-from-file"));
     }
@@ -169,7 +175,7 @@ mod tests {
             ..Default::default()
         };
         let env = |k: &str| (k == "VICTORY_GAME_DIR").then(OsString::new);
-        let cfg = Config::resolve(file, None, env).unwrap();
+        let cfg = resolve(file, env);
         assert_eq!(cfg.game_dir.unwrap(), PathBuf::from("from-file"));
     }
 
@@ -180,7 +186,7 @@ mod tests {
             ..Default::default()
         };
         let env = |k: &str| (k == "VICTORY_TEST_TITLES").then(OsString::new);
-        let cfg = Config::resolve(file, None, env).unwrap();
+        let cfg = resolve(file, env);
         assert_eq!(cfg.test_titles, vec![PathBuf::from("from-file")]);
     }
 
@@ -189,7 +195,7 @@ mod tests {
         let value = std::env::join_paths(["first", "second"]).unwrap();
         let file = FilePaths::default();
         let env = |k: &str| (k == "VICTORY_TEST_TITLES").then(|| value.clone());
-        let cfg = Config::resolve(file, None, env).unwrap();
+        let cfg = resolve(file, env);
         assert_eq!(
             cfg.test_titles,
             vec![PathBuf::from("first"), PathBuf::from("second")]
@@ -205,6 +211,25 @@ mod tests {
             explicit_config_path(set),
             Some(PathBuf::from("custom.toml"))
         );
+    }
+
+    #[test]
+    fn empty_user_directories_fall_back_to_home() {
+        let home = std::env::temp_dir();
+        let env = |k: &str| match k {
+            "LOCALAPPDATA" | "XDG_CACHE_HOME" => Some(OsString::new()),
+            "HOME" => Some(home.clone().into_os_string()),
+            _ => None,
+        };
+        let cfg = Config::resolve(FilePaths::default(), None, env).unwrap();
+        let base = home.join(".cache").join("victory");
+        assert_eq!(cfg.cache_dir, base.join("cache"));
+        assert_eq!(cfg.data_dir, base.join("data"));
+    }
+
+    #[test]
+    fn empty_user_directories_require_explicit_paths() {
+        assert!(Config::resolve(FilePaths::default(), None, |_| Some(OsString::new())).is_err());
     }
 
     #[test]
