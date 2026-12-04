@@ -28,6 +28,7 @@ mod crash;
 pub mod frame_rate;
 pub mod patch_groups;
 pub mod prepare;
+#[cfg(any(windows, test))]
 pub(crate) mod publish;
 pub mod resolve;
 #[cfg(all(windows, feature = "diagnostics"))]
