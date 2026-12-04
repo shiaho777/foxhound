@@ -31,13 +31,21 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
+fn fingerprint(value: &str) -> bool {
+    value.len() == 16 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Whether `name` (a folder or file directly in `shaders`) is another build's (with `older`,
 /// the builds' before the stamp too, [`older_build`]).
 fn others(name: &str, current: &str, dir: bool, older: bool) -> bool {
     if dir {
-        (name.starts_with("t-") && name != current) || (older && older_build(name))
+        (name.strip_prefix("t-").is_some_and(fingerprint) && !name.eq_ignore_ascii_case(current))
+            || (older && older_build(name))
     } else {
-        name.starts_with(".tmp-")
+        let decimal = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        name.strip_prefix(".tmp-")
+            .and_then(|s| s.split_once('-'))
+            .is_some_and(|(pid, seq)| decimal(pid) && decimal(seq))
     }
 }
 
@@ -71,7 +79,9 @@ const RECORD: [&str; 5] = [
 
 /// A patched image the loader wrote (`victory_loader::load`).
 fn image_file(name: &str) -> bool {
-    name.starts_with("victory-image-") && name.ends_with(".dll")
+    name.strip_prefix("victory-image-")
+        .and_then(|s| s.strip_suffix(".dll"))
+        .is_some_and(fingerprint)
 }
 
 /// A folder of patched images for one output or upscaler (`run.rs`).
@@ -137,10 +147,12 @@ fn start_over(base: &Path, current: &str, everything: bool) -> Vec<(PathBuf, Str
             }
             image_folder(name)
                 && std::fs::read_dir(images.join(name)).is_ok_and(|inner| {
-                    inner.flatten().all(|e| {
-                        let n = e.file_name().to_string_lossy().into_owned();
-                        e.file_type().is_ok_and(|t| t.is_file()) && image_file(&n)
-                    })
+                    let mut entries = inner.peekable();
+                    entries.peek().is_some()
+                        && entries.all(|entry| {
+                            let Ok(e) = entry else { return false };
+                            e.file_type().is_ok_and(|t| t.is_file()) && image_file(&e.file_name().to_string_lossy())
+                        })
                 })
         }));
     }
@@ -232,6 +244,9 @@ mod tests {
         for older in [false, true] {
             assert!(others("t-fedcba9876543210", current, true, older));
             assert!(!others(current, current, true, older));
+            assert!(!others("t-0123456789ABCDEF", current, true, older));
+            assert!(!others("t-000000000000000g", current, true, older));
+            assert!(!others(".tmp--", current, false, older));
             assert!(!others("3g", current, true, older));
             assert!(!others("pipelines", current, true, older));
             assert!(!others("abc", current, true, older));
@@ -254,11 +269,13 @@ mod tests {
             "shaders/t-fedcba9876543210",
             "shaders/3f",
             "shaders/mine",
+            "shaders/t-screenshots",
             "pipeline-journal/pending",
             "pipelines/keep-me",
             "images/native-1440p-sdr",
             "images/upscaler-balanced",
             "images/holiday",
+            "images/native-backups",
         ] {
             std::fs::create_dir_all(p.join(dir)).unwrap();
         }
@@ -266,6 +283,9 @@ mod tests {
             "shaders/t-0123456789abcdef/aa.bin",
             "shaders/.tmp-12-3",
             "shaders/notes.txt",
+            "shaders/.tmp-notes",
+            "shaders/.tmp-12-notes",
+            "shaders/t-screenshots/keep.txt",
             "pipelines/host-pipelines.bin",
             "pipelines/host-pipelines.count",
             "pipelines/warm-done.txt",
@@ -282,6 +302,7 @@ mod tests {
             "images/upscaler-balanced/photo.jpg",
             "images/holiday/victory-image-0123456789abcdef.dll",
             "images/photo.jpg",
+            "images/victory-image-backup.dll",
         ] {
             std::fs::write(p.join(file), b"x").unwrap();
         }
